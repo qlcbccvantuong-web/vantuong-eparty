@@ -215,7 +215,7 @@
     function byId(t, id) { var a = T(t); for (var i = 0; i < a.length; i++) if (a[i].id === id) return a[i]; return null; }
     function must(t, id, msg) { var o = byId(t, id); if (!o) throw err(msg || 'Không tìm thấy dữ liệu.', 'NOTFOUND'); return o; }
     function audit(u, action, detail) { store.put('audit', { id: uid('a'), ts: stamp(), userId: u ? u.id : '', user: u ? u.username : '', action: action, detail: clean(detail, 300) }); }
-    function notify(userIds, text, link) { arr(userIds).forEach(function (id) { if (id) store.put('notifs', { id: uid('n'), userId: id, text: clean(text, 200), link: link || '', ts: stamp(), read: false }); }); }
+    function notify(userIds, text, link) { arr(userIds).forEach(function (id) { var nu = id && byId('users', id); if (id && !(nu && nu.notifOn === false)) store.put('notifs', { id: uid('n'), userId: id, text: clean(text, 200), link: link || '', ts: stamp(), read: false }); }); }
     function usersOfUnit(unitId, roles) { return T('users').filter(function (x) { return x.active !== false && x.unitId === unitId && (!roles || roles.indexOf(x.role) >= 0); }).map(function (x) { return x.id; }); }
     function usersOfRoles(roles) { return T('users').filter(function (x) { return x.active !== false && roles.indexOf(x.role) >= 0; }).map(function (x) { return x.id; }); }
     var isStaff = function (u) { return STAFF.indexOf(u.role) >= 0; };
@@ -225,7 +225,7 @@
     var ownerOf = function (u) { return isPH(u) ? u.unitId : ''; };
     var isUnit = function (u) { return UNITROLE.indexOf(u.role) >= 0; };
     function need(u, roles, msg) { if (roles.indexOf(u.role) < 0) throw err(msg || 'Tài khoản không có quyền thực hiện thao tác này.', 'FORBIDDEN'); }
-    function pubUser(x) { return { id: x.id, username: x.username, name: x.name, role: x.role, roleName: ROLES[x.role], unitId: x.unitId || '', active: x.active !== false, mustChange: !!x.mustChange, loai: x.loai || '', loaiName: LOAI[x.loai] || '', chucVu: x.chucVu || '', dienThoai: x.dienThoai || '', maCB: x.maCB || '', totp: !!(x.totp && x.totp.enabled), must2fa: must2fa(x) }; }
+    function pubUser(x) { return { id: x.id, username: x.username, name: x.name, role: x.role, roleName: ROLES[x.role], unitId: x.unitId || '', active: x.active !== false, mustChange: !!x.mustChange, loai: x.loai || '', loaiName: LOAI[x.loai] || '', chucVu: x.chucVu || '', dienThoai: x.dienThoai || '', maCB: x.maCB || '', totp: !!(x.totp && x.totp.enabled), must2fa: must2fa(x), notifOn: x.notifOn !== false }; }
     function must2fa(x) { var c = byId('config', 'require2fa'); return !!(c && c.value && c.value.split(',').indexOf(x.role) >= 0 && !(x.totp && x.totp.enabled)); }
     function unitName(id) { var u = byId('units', id); return u ? u.name : id; }
 
@@ -619,6 +619,32 @@
 
     // ===== Thông báo, Hôm nay, Hub =====
     A.listNotifs = function (u) { return T('notifs').filter(function (n) { return n.userId === u.id; }).sort(function (x, y) { return y.ts.localeCompare(x.ts); }).slice(0, 60); };
+    A.setNotifPref = function (u, a) { var x = must('users', u.id); x.notifOn = !!(a && a.on); store.put('users', x); return { notifOn: x.notifOn }; };
+    // Nhắc việc buổi sáng (gọi từ trình kích hoạt 6h): mỗi người một thông báo/ngày, theo đúng quyền xem của vai trò, bỏ qua người đã tắt thông báo
+    A.dailyDigest = function (u) {
+      need(u, ['admin']); var td = today(), made = 0, skipped = 0;
+      T('users').forEach(function (x) {
+        if (x.active === false || x.notifOn === false || !x.role) { if (x.notifOn === false) skipped++; return; }
+        var nid = 'nd_' + x.id + '_' + td; if (byId('notifs', nid)) return;
+        var parts = [];
+        try {
+          var tasks = A.listTasks(x, { filter: 'open' }), late = tasks.filter(function (t) { return t.overdue; }).length, soon = tasks.filter(function (t) { return t.dueSoon; }).length, fresh = tasks.filter(function (t) { return t.status === 'giao'; }).length, wait = tasks.filter(function (t) { return t.waiting; }).length;
+          if (isStaff(x)) {
+            var mine = tasks.filter(function (t) { return t.phuTrach === x.id; }), ml = mine.filter(function (t) { return t.overdue; }).length, ms = mine.filter(function (t) { return t.dueSoon; }).length;
+            if (mine.length) parts.push('việc của tôi: ' + mine.length + ' đang mở' + (ml ? ', ' + ml + ' quá hạn' : '') + (ms ? ', ' + ms + ' sắp đến hạn' : ''));
+            if (x.role !== 'chuyenvien' && x.role !== 'vanthu') { if (late) parts.push(late + ' nhiệm vụ quá hạn toàn hệ thống'); if (soon) parts.push(soon + ' sắp đến hạn'); if (wait && (x.role === 'admin' || x.role === 'thuongtruc')) parts.push(wait + ' chờ xem xét'); }
+          } else { if (fresh) parts.push(fresh + ' nhiệm vụ mới chờ tiếp nhận'); if (late) parts.push(late + ' quá hạn'); if (soon) parts.push(soon + ' sắp đến hạn'); }
+          if (isUnit(x)) {
+            var dn = A.listDocs(x, { limit: 100 }).filter(function (d) { return d.my && d.my.status === 'sent'; }).length; if (dn) parts.push(dn + ' văn bản chưa đọc');
+            var rq = A.listReportReqs(x).filter(function (r) { return r.units[0] && ['none', 'draft', 'returned'].indexOf(r.units[0].status) >= 0 && !r.closed; }).length; if (rq) parts.push(rq + ' báo cáo cần gửi');
+          }
+          var ev = A.listEvents(x, { from: td, to: td }).filter(function (e) { return e.status !== 'huy'; }).length; if (ev) parts.push(ev + ' lịch trong ngày');
+        } catch (e) { return; }
+        if (!parts.length) return;
+        store.put('notifs', { id: nid, userId: x.id, text: clean('Nhắc việc sáng ' + td.slice(8) + '/' + td.slice(5, 7) + ': ' + parts.join(' · '), 200), link: 'today', ts: stamp(), read: false }); made++;
+      });
+      return { created: made, turnedOff: skipped };
+    };
     A.readNotifs = function (u) { T('notifs').forEach(function (n) { if (n.userId === u.id && !n.read) { n.read = true; store.put('notifs', n); } }); return { ok: true }; };
     A.today = function (u) {
       var td = today(), tasks = A.listTasks(u, { filter: 'open' }).filter(function (t) { return t.overdue || t.dueSoon || t.status === 'giao' || t.status === 'bosung'; });
@@ -650,11 +676,33 @@
 
     // ===== Nhân sự & tài khoản (mỗi người một tài khoản; CHỈ lưu thông tin tối thiểu, không lưu hồ sơ cá nhân) =====
     function plain(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase(); }
-    function genUsername(name, taken) {
+    // Quy tắc tên đăng nhập: chữ cái đầu họ + đệm + tên đầy đủ, không dấu, thêm _vt. VD: Lê Quang Phúc -> lqphuc_vt; trùng thì thêm số: lqphuc2_vt
+    function ruleUsername(name) {
       var w = plain(name).replace(/\(.*?\)/g, ' ').replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean); if (!w.length) return '';
-      var base = w[w.length - 1] + (w.length > 1 ? '.' + w.slice(0, -1).map(function (x) { return x[0]; }).join('') : ''), un = base, i = 1;
-      while (taken[un]) { i++; un = base + i; } taken[un] = 1; return un;
+      return w.slice(0, -1).map(function (x) { return x[0]; }).join('') + w[w.length - 1];
     }
+    function genUsername(name, taken) {
+      var b = ruleUsername(name); if (!b) return ''; var un = b + '_vt', i = 1;
+      while (taken[un]) { i++; un = b + i + '_vt'; } taken[un] = 1; return un;
+    }
+    /** Đổi tên đăng nhập hàng loạt theo quy tắc. dryRun=true chỉ xem trước. Mật khẩu giữ nguyên; phiên đăng nhập của người bị đổi bị thu hồi (trừ phiên đang dùng). */
+    /** Đặt mật khẩu mặc định chung cho các tài khoản CHƯA đổi mật khẩu lần đầu (mustChange). Không đụng tài khoản đã tự đổi, không đụng chính người thực hiện. Buộc đổi ở lần đăng nhập đầu. Mật khẩu do quản trị nhập khi thao tác, không lưu trong mã. */
+    A.setDefaultPasswords = function (u, a) {
+      need(u, ['admin']); a = a || {}; var pw = String(a.password || ''); if (pw.length < 8 || !/[a-zA-Z]/.test(pw) || !/\d/.test(pw)) throw err('Mật khẩu cần ít nhất 8 ký tự, gồm chữ và số.');
+      var targets = T('users').filter(function (x) { return x.id !== u.id && x.active !== false && x.mustChange === true; });
+      if (!a.dryRun) { targets.forEach(function (x) { x.salt = newSalt(); x.passHash = hashPw(pw, x.salt, opts.rounds); x.mustChange = true; store.put('users', x); revokeSessions(x.id); }); if (targets.length) audit(u, 'user_default_pw', targets.length + ' tài khoản'); }
+      return { dryRun: !!a.dryRun, count: targets.length };
+    };
+    A.renameUsersByRule = function (u, a) {
+      need(u, ['admin']); a = a || {}; var users = T('users'), taken = {}, plan = [];
+      users.forEach(function (x) { taken[x.username] = 1; });
+      users.forEach(function (x) {
+        var b = ruleUsername(x.name); if (!b) return; var ok = x.username === b + '_vt' || new RegExp('^' + b + '[0-9]+_vt$').test(x.username); if (ok) return;
+        delete taken[x.username]; var un = genUsername(x.name, taken); if (un) plan.push({ id: x.id, name: x.name, roleName: ROLES[x.role] || x.role, old: x.username, 'new': un }); else taken[x.username] = 1;
+      });
+      if (!a.dryRun) { plan.forEach(function (p) { var x = must('users', p.id); x.username = p['new']; store.put('users', x); revokeSessions(x.id, x.id === u.id); }); if (plan.length) audit(u, 'user_rename_rule', plan.length + ' tài khoản'); }
+      return { dryRun: !!a.dryRun, count: plan.length, items: plan };
+    };
     function genPassword() {
       var LO = 'abcdefghjkmnpqrstuvwxyz', UP = 'ABCDEFGHJKLMNPQRSTUVWXYZ', DG = '23456789', ALL = LO + UP + DG, h = secureHex(24), by = function (i) { return parseInt(h.substr(i * 2, 2), 16); }, out = [], pos = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], i, j, t;
       for (i = 0; i < 10; i++) out.push(ALL[by(i) % ALL.length]);
