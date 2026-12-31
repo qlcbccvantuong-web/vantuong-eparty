@@ -1,5 +1,5 @@
 // Service worker: lưu đệm khung ứng dụng để mở nhanh/ngoại tuyến. Dữ liệu nghiệp vụ KHÔNG được lưu đệm (luôn lấy từ máy chủ).
-var V = 'ep-prod-8', SHELL = ['./', 'index.html', 'config.js', 'css/style.css', 'js/core.js', 'js/ui.js', 'js/api.js', 'js/app.js', 'js/views1.js', 'js/views2.js', 'js/intake.js', 'js/views3.js', 'js/charts.js', 'js/views4.js', 'js/theme.js', 'manifest.json', 'icons/icon-192.png', 'icons/logo.png', 'icons/apple-touch-icon.png'];
+var V = 'ep-prod-7', SHELL = ['./', 'index.html', 'config.js', 'css/style.css', 'js/core.js', 'js/ui.js', 'js/api.js', 'js/app.js', 'js/views1.js', 'js/views2.js', 'js/intake.js', 'js/views3.js', 'js/charts.js', 'js/views4.js', 'js/theme.js', 'manifest.json', 'icons/icon-192.png', 'icons/logo.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', function (e) { e.waitUntil(caches.open(V).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); })); });
 self.addEventListener('activate', function (e) { e.waitUntil(caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k !== V; }).map(function (k) { return caches.delete(k); })); }).then(function () { return self.clients.claim(); })); });
 self.addEventListener('fetch', function (e) { var r = e.request;
